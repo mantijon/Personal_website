@@ -139,6 +139,19 @@ function formatBookDate(date) {
   return new Intl.DateTimeFormat('en', { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(year, Number(month) - 1, 1)))
 }
 
+// Shelf order, newest first: the book being read now, then finished books by
+// finish date, then the want-to-read pile. Books sharing a date (e.g. two
+// finished in "2026-01") put the one added to books.json later first, so new
+// entries can always just be appended to the end of the file.
+const shelfStatusRank = { reading: 0, finished: 1 }
+const shelfBooks = books
+  .map((book, index) => ({ book, index, date: book.finishedDate || book.startedDate || '' }))
+  .sort((a, b) =>
+    (shelfStatusRank[a.book.status] ?? 2) - (shelfStatusRank[b.book.status] ?? 2) ||
+    (a.date === b.date ? 0 : a.date < b.date ? 1 : -1) ||
+    b.index - a.index)
+  .map(({ book }) => book)
+
 function getBookStatusMeta(book) {
   if (book.status === 'finished') return book.finishedDate ? `Finished · ${formatBookDate(book.finishedDate)}` : 'Finished'
   if (book.status === 'reading') return `Reading · Started ${formatBookDate(book.startedDate)}`
@@ -236,6 +249,28 @@ function BooksPage() {
     shelfRef.current?.scrollBy({ left: amount, behavior: 'smooth' })
   }
 
+  // Which ends of the shelf still have books hidden past them. Drives the edge
+  // fades (so it's obvious the shelf scrolls) and hides an arrow at its end.
+  const [shelfEdges, setShelfEdges] = useState({ atStart: true, atEnd: false })
+  useEffect(() => {
+    const shelf = shelfRef.current
+    if (!shelf) return undefined
+    const update = () => {
+      const atStart = shelf.scrollLeft <= 1
+      const atEnd = shelf.scrollLeft + shelf.clientWidth >= shelf.scrollWidth - 1
+      setShelfEdges((edges) => (edges.atStart === atStart && edges.atEnd === atEnd ? edges : { atStart, atEnd }))
+    }
+    update()
+    shelf.addEventListener('scroll', update, { passive: true })
+    const observer = new ResizeObserver(update)
+    observer.observe(shelf)
+    return () => {
+      shelf.removeEventListener('scroll', update)
+      observer.disconnect()
+    }
+  }, [])
+  const shelfWrapClass = `shelf-wrap${shelfEdges.atStart ? '' : ' more-left'}${shelfEdges.atEnd ? '' : ' more-right'}`
+
   return (
     <main className="page-shell inner-page">
       <div className="page-heading">
@@ -243,12 +278,12 @@ function BooksPage() {
       </div>
       <CurrentlyReading book={currentBook} />
       <p className="shelf-hint">Click a book to read its summary <span aria-hidden="true">—</span></p>
-      <div className="shelf-wrap">
-        <button className="shelf-arrow left" type="button" onClick={() => scrollShelf(-320)} aria-label="Scroll books left">‹</button>
+      <div className={shelfWrapClass}>
+        <button className="shelf-arrow left" type="button" onClick={() => scrollShelf(-320)} aria-label="Scroll books left" aria-disabled={shelfEdges.atStart}>‹</button>
         <div className="book-shelf" ref={shelfRef}>
-          {books.map((book, index) => <BookCover key={book.id} book={book} selected={book.id === selectedBook} onSelect={selectBook} animationDelay={`${index * 60}ms`} />)}
+          {shelfBooks.map((book, index) => <BookCover key={book.id} book={book} selected={book.id === selectedBook} onSelect={selectBook} animationDelay={`${index * 60}ms`} />)}
         </div>
-        <button className="shelf-arrow right" type="button" onClick={() => scrollShelf(320)} aria-label="Scroll books right">›</button>
+        <button className="shelf-arrow right" type="button" onClick={() => scrollShelf(320)} aria-label="Scroll books right" aria-disabled={shelfEdges.atEnd}>›</button>
       </div>
       {selected && <SummaryPanel book={selected} panelRef={summaryPanelRef} onClose={() => setSelectedBook(null)} />}
     </main>
